@@ -1,0 +1,12 @@
+{
+  "id": "stashlimits",
+  "name": "Stash Limits",
+  "description": "Raises the Gem and Flask tabs from 500 items to the most the game's grid allows, and stacks in the currency, essence, fragment, delve, blight, delirium, ultimatum and other special tabs to 65,535. Needs a LocalExile Gateway with the StashStackLimit and StashTabGrid hooks.",
+  "author": "Pyrolyzed",
+  "version": "1.0.0",
+  "compatibleClientVersions": ["0.7.3-beta"],
+  "kind": "feature",
+  "depends": ["Game"],
+  "leagues": "all",
+  "enabled": true
+}

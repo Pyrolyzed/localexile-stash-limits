@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "settings": {
+    "gemTabRows": {
+      "type": "integer", "default": 255, "min": 2, "max": 255,
+      "label": "Gem tab rows",
+      "description": "Rows in the Gem tab's grid, 250 gems each. The game's default is 2 (500 gems); 255, the most the game allows, holds 63,750."
+    },
+    "flaskTabRows": {
+      "type": "integer", "default": 255, "min": 4, "max": 255,
+      "label": "Flask tab rows",
+      "description": "Rows in the Flask tab's grid. A flask takes two rows, so every two rows hold 250 flasks. The game's default is 4 (500 flasks); 255 holds 31,750."
+    },
+    "stackLimit": {
+      "type": "integer", "default": 65535, "min": 1, "max": 65535,
+      "label": "Special tab stack limit",
+      "description": "How many of one item a cell of a special tab holds (essence, fragment, delve, blight, delirium, breach and the like; 5,000 in the game). 65,535 is the most a stack can be. It only ever raises a limit: lifeforce's 50,000 stays unless this is higher."
+    },
+    "currencyTab": {
+      "type": "bool", "default": true,
+      "label": "Also the Currency and Ultimatum tabs",
+      "description": "Apply the stack limit to the Currency and Ultimatum tabs too (10,000 for most currency in the game)."
+    }
+  }
+}

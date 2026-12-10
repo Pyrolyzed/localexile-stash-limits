@@ -1,0 +1,150 @@
+diff --git a/src/GameServer.Gateway/Modding/GameEvents.cs b/src/GameServer.Gateway/Modding/GameEvents.cs
+index 2aeae73..086e18a 100644
+--- a/src/GameServer.Gateway/Modding/GameEvents.cs
++++ b/src/GameServer.Gateway/Modding/GameEvents.cs
+@@ -1049,6 +1049,17 @@ public static class GameEvents
+     public static readonly GameEvent<Func<Player, string?, ushort, (int X, int Y), Func<bool>, bool?>> SkillCast = new();
+     /// <summary>A currency used; true when it was this module's.</summary>
+     public static readonly GameEvent<Func<Player, byte, InventoryItem, ItemCatalog.BaseType, Task<bool>>> ItemUse = new();
++    /// <summary>How many of an item type one cell of a slotted stash tab holds (the currency, essence, fragment, delve,
++    /// blight, delirium, ultimatum… tabs): the StashType row, the item type's HASH32 and the limit so far
++    /// (CurrencyItems.CurrencyTab_StackSize, else <see cref="StashRules.SlotStack"/>). A subscriber returns the limit it
++    /// wants, at most 65,535 (the item's stack size is a u16 on the wire). A stash belongs to an account, not a
++    /// connection: every subscriber runs, whatever its leagues. Stacks saved above a lowered limit stay as they are.</summary>
++    public static readonly GameEvent<Func<byte, uint, ushort, ushort>> StashStackLimit = new();
++    /// <summary>A stash tab type's grid: the StashType row and its size so far (<see cref="AccountStash.Types"/>). The
++    /// client is sent the grid with the tab (S→C 0xc0), and an item outside it is moved to a normal tab when the stash
++    /// loads. Only for tabs without a slot per item type (the Flask and Gem tabs): a slotted tab's slots are cells of its
++    /// grid. Every subscriber runs, whatever its leagues; a change applies from the next time a tab's grid is read.</summary>
++    public static readonly GameEvent<Func<byte, (byte Width, byte Height), (byte Width, byte Height)>> StashTabGrid = new();
+     /// <summary>A warcry with open_nearby_chests_on_warcry went off: a module opens its chests within the radius (cells).</summary>
+     public static readonly GameEvent<Func<Player, (int X, int Y), int, Task>> ChestsOpened = new();
+     /// <summary>A named container has opened and advanced its instance state.</summary>
+@@ -1226,6 +1237,20 @@ public static class GameEvents
+         return sources;
+     }
+ 
++    /// <summary>A slotted stash tab's stack limit after <see cref="StashStackLimit"/>'s subscribers, at least 1.</summary>
++    public static ushort WithStashStackLimit(byte tabType, uint itemType, ushort limit)
++    {
++        foreach (var subscriber in StashStackLimit.Snapshot) limit = subscriber.Run(tabType, itemType, limit);
++        return Math.Max((ushort)1, limit);
++    }
++
++    /// <summary>A stash tab type's grid after <see cref="StashTabGrid"/>'s subscribers, at least 1 × 1.</summary>
++    public static (byte Width, byte Height) WithStashTabGrid(byte tabType, (byte Width, byte Height) grid)
++    {
++        foreach (var subscriber in StashTabGrid.Snapshot) grid = subscriber.Run(tabType, grid);
++        return (Math.Max((byte)1, grid.Width), Math.Max((byte)1, grid.Height));
++    }
++
+     public static DamagePacket WithAttackHit(DamagePacket hit, Func<uint, int> get)
+     {
+         foreach (var subscriber in AttackHit.Snapshot) hit = subscriber.Run(hit, get);
+diff --git a/src/GameServer.Gateway/Saves/AccountStash.cs b/src/GameServer.Gateway/Saves/AccountStash.cs
+index ce86d33..aa334df 100644
+--- a/src/GameServer.Gateway/Saves/AccountStash.cs
++++ b/src/GameServer.Gateway/Saves/AccountStash.cs
+@@ -95,9 +95,24 @@ public sealed partial class AccountStash
+         public SavedTab Saved = saved;
+         public readonly List<InventoryItem> Items = [];
+         public uint Revision;
+-        public (byte W, byte H) Grid => Types.TryGetValue(Saved.Type, out var t) ? (t.Width, t.Height) : ((byte)12, (byte)12);
++        public (byte W, byte H) Grid => GridOf(Saved.Type);
+     }
+ 
++    /// <summary>A tab type's grid: its <see cref="Types"/> size, as <see cref="GameEvents.StashTabGrid"/>'s subscribers
++    /// change it (kept until a subscriber is added or removed: the grid is read for every cell a search tries).</summary>
++    public static (byte Width, byte Height) GridOf(byte type)
++    {
++        var grid = Types.TryGetValue(type, out var t) ? (t.Width, t.Height) : ((byte)12, (byte)12);
++        if (!GameEvents.StashTabGrid.Any) return grid;
++        long revision = GameEvents.StashTabGrid.Revision;
++        var cache = Volatile.Read(ref _grids);
++        if (cache.Revision != revision) Volatile.Write(ref _grids, cache = new(revision, new()));
++        return cache.Sizes.GetOrAdd(type, static (type, grid) => GameEvents.WithStashTabGrid(type, grid), grid);
++    }
++
++    sealed record GridCache(long Revision, ConcurrentDictionary<byte, (byte Width, byte Height)> Sizes);
++    static GridCache _grids = new(-1, new());
++
+     static readonly ConcurrentDictionary<string, AccountStash> ByAccount = new(StringComparer.OrdinalIgnoreCase);
+     static readonly JsonSerializerOptions Opts = CharacterSaves.Opts;
+ 
+diff --git a/src/GameServer.Gateway/Saves/StashRules.cs b/src/GameServer.Gateway/Saves/StashRules.cs
+index f25534f..14fe054 100644
+--- a/src/GameServer.Gateway/Saves/StashRules.cs
++++ b/src/GameServer.Gateway/Saves/StashRules.cs
+@@ -179,9 +179,14 @@ public sealed class StashRules
+     public int? SlotOf(byte tabType, uint itemType) =>
+         _slots.TryGetValue(tabType, out var s) && s.TryGetValue(itemType, out int slot) ? slot : null;
+ 
+-    /// <summary>How many of the item type one cell of the tab holds, or null for the item's own stack size.</summary>
+-    public ushort? MaxStack(byte tabType, uint itemType) =>
+-        Slotted(tabType) ? tabType is Currency or Ultimatum && _currencyTabStack.TryGetValue(itemType, out var n) ? n : SlotStack : null;
++    /// <summary>How many of the item type one cell of the tab holds, or null for the item's own stack size. Mods change
++    /// it with <see cref="GameEvents.StashStackLimit"/>.</summary>
++    public ushort? MaxStack(byte tabType, uint itemType)
++    {
++        if (!Slotted(tabType)) return null;
++        ushort limit = tabType is Currency or Ultimatum && _currencyTabStack.TryGetValue(itemType, out var n) ? n : SlotStack;
++        return GameEvents.StashStackLimit.Any ? GameEvents.WithStashStackLimit(tabType, itemType, limit) : limit;
++    }
+ 
+     public static StashRules Load(string folder, IReadOnlyList<ItemCatalog.BaseType> rows)
+     {
+diff --git a/tests/GameServer.Gateway.Tests/StashLimitHooksTests.cs b/tests/GameServer.Gateway.Tests/StashLimitHooksTests.cs
+new file mode 100644
+index 0000000..335162b
+--- /dev/null
++++ b/tests/GameServer.Gateway.Tests/StashLimitHooksTests.cs
+@@ -0,0 +1,49 @@
++namespace GameServer.Gateway.Tests;
++
++/// <summary>GameEvents.StashStackLimit and StashTabGrid: a mod changes how much a slotted tab's cell holds and how big a
++/// tab type's grid is, and its change goes when its subscription does. The subscribers touch only an item type and a tab
++/// type no other test uses, since the hooks are global.</summary>
++public class StashLimitHooksTests
++{
++    const uint TestItem = 0xA5A5_0001;
++    const byte TestTab = 250;
++
++    [Fact]
++    public void A_subscriber_changes_a_slotted_tabs_stack_limit_and_unsubscribing_restores_it()
++    {
++        var rules = StashRules.For(affinities: [], heldBy: [], slots: new() { [StashRules.Essence] = new() { [TestItem] = 0 } });
++        Assert.Equal(StashRules.SlotStack, rules.MaxStack(StashRules.Essence, TestItem));
++
++        var subscription = GameEvents.StashStackLimit.Add("stash-limit-test", (tab, item, limit) =>
++            item == TestItem ? ushort.MaxValue : limit);
++        try
++        {
++            Assert.Equal(ushort.MaxValue, rules.MaxStack(StashRules.Essence, TestItem));
++            Assert.Null(rules.MaxStack(0, TestItem));   // a normal tab: the item's own stack size, untouched
++        }
++        finally { subscription.Dispose(); }
++        Assert.Equal(StashRules.SlotStack, rules.MaxStack(StashRules.Essence, TestItem));
++    }
++
++    [Fact]
++    public void A_stack_limit_of_zero_is_one()
++    {
++        var rules = StashRules.For(affinities: [], heldBy: [], slots: new() { [StashRules.Essence] = new() { [TestItem + 1] = 0 } });
++        using var _ = GameEvents.StashStackLimit.Add("stash-limit-test", (tab, item, limit) => item == TestItem + 1 ? (ushort)0 : limit);
++        Assert.Equal((ushort)1, rules.MaxStack(StashRules.Essence, TestItem + 1));
++    }
++
++    [Fact]
++    public void A_subscriber_changes_a_tab_types_grid_until_it_unsubscribes()
++    {
++        Assert.Equal(((byte)12, (byte)12), AccountStash.GridOf(TestTab));
++        var subscription = GameEvents.StashTabGrid.Add("stash-limit-test", (tab, grid) => tab == TestTab ? (grid.Width, (byte)255) : grid);
++        try
++        {
++            Assert.Equal(((byte)12, (byte)255), AccountStash.GridOf(TestTab));
++            Assert.Equal(((byte)250, (byte)2), AccountStash.GridOf(StashRules.Gem));
++        }
++        finally { subscription.Dispose(); }
++        Assert.Equal(((byte)12, (byte)12), AccountStash.GridOf(TestTab));
++    }
++}
