@@ -28,13 +28,20 @@ It could go upstream as it is.
 1. **The patched Gateway.** Close LocalExile, then:
 
    ```powershell
-   & 'D:\Games\LocalExile\My Mods\StashLimits\core-patch\install-patched-gateway.ps1' -LocalExile D:\Games\LocalExile\LocalExile
+   & 'D:\Games\LocalExile\My Mods\StashLimits\core-patch\install-core-patches.ps1' -LocalExile D:\Games\LocalExile\LocalExile
    ```
 
    It checks out the release's own commit of LocalExile (from `release.json`), applies the patch, builds the Gateway as
    a release does and replaces `app\GameServer.Gateway.dll` and `.pdb`, keeping the originals in
    `app-original-<version>\`. **Run it again after every LocalExile update:** an update brings an unpatched Gateway,
-   and the mod then fails to compile (the Gateway log says so). `-Restore` puts the original back.
+   and the mod then fails to compile (the Gateway log says so). `-Restore` takes the patch out again.
+
+   The script is the same in each of Pyrolyzed's mods that needs a change in LocalExile
+   ([Genesis 3.27](https://github.com/Pyrolyzed/localexile-genesis-327),
+   [Pack Scaling](https://github.com/Pyrolyzed/localexile-pack-scaling),
+   [Experience Multiplier](https://github.com/Pyrolyzed/localexile-experience-multiplier)). It keeps the patch of every
+   mod installed with it in `<LocalExile>\core-patches\` and builds with all of them, so installing one mod's patch
+   never takes another's out; after an update one run builds everything they change.
 2. **The mod.** Waypoint → **My Mods** → ⋮ → **Install from folder…** → `mods/stashlimits`, or copy `mod.json`,
    `settings.json` and `Server/` into `Mods/Binaries/stashlimits/`.
 
