@@ -61,3 +61,8 @@ The Gateway log then says `loaded stashlimits`. Re-enter an area (or relog) for 
 Nothing is lost. A stack above the game's limit is kept as it is; nothing more goes onto it. A gem or flask in a
 row the game's grid lacks is moved to a normal tab with room the next time the stash loads, and stays saved where it is
 if none has room.
+
+## License
+
+Public domain, under the [Unlicense](LICENSE), except `core-patch/*.patch`: they change LocalExile's source, so they
+stay under LocalExile's GPL-2.0 license.
